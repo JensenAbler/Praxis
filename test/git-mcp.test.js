@@ -109,7 +109,7 @@ async function terminal(client, operationId) {
 test('authenticated MCP independently syncs, commits, pushes main, and recovers deployment through all three services', { timeout: 60000 }, async t => {
   const f = await fixture(t), client = await f.connect();
   const tools = await client.listTools();
-  for (const name of ['project_sync', 'git_commit', 'git_push', 'git_operation_status', 'git_operations_list', 'deployment_status', 'deployment_fast_forward']) assert.ok(tools.tools.some(tool => tool.name === name));
+  for (const name of ['project_sync', 'git_history', 'git_commit', 'git_push', 'git_operation_status', 'git_operations_list', 'deployment_status', 'deployment_fast_forward']) assert.ok(tools.tools.some(tool => tool.name === name));
   const sync = await call(client, 'project_sync', { projectId: 'fixture', idempotencyKey: 'mcp-sync-main' });
   const synced = await call(client, 'git_operation_wait', { operationId: sync.operationId });
   assert.equal(synced.status, 'completed');
@@ -138,6 +138,11 @@ test('authenticated MCP independently syncs, commits, pushes main, and recovers 
   assert.equal(f.rawGit(f.origin, ['show', 'main:answer.js']), 'export const answer = 42;');
   await f.restart();
   const recovery = await f.connect();
+  const history = await call(recovery, 'git_history', { projectId: 'fixture', limit: 10 });
+  assert.equal(history.branch, 'main');
+  assert.equal(history.head, committed.result.commit);
+  assert.deepEqual(history.commits[0].parents, [f.base]);
+  assert.equal(history.commits[0].message, 'Correct the fixture answer');
   const recovered = await call(recovery, 'git_operations_list', { workspaceId });
   assert.deepEqual(recovered.operations.map(operation => operation.kind), ['push', 'commit']);
   assert.equal((await terminal(recovery, commit.operationId)).result.commit, committed.result.commit);

@@ -104,6 +104,28 @@ test('sync exports immutable exact source and executable modes while excluding p
   await f.reopen(); assert.deepEqual(f.broker.get({ owner, operationId: first.args.operationId }), first.receipt);
 });
 
+test('read-only history fetches an allowed branch and returns commit ancestry and author metadata', async t => {
+  const f = await fixture(t);
+  const initial = await f.broker.history({ owner, projectId: 'demo', limit: 10 });
+  assert.equal(initial.branch, 'main');
+  assert.equal(initial.head, f.base);
+  assert.equal(initial.commits.length, 1);
+  assert.equal(initial.commits[0].sha, f.base);
+  assert.deepEqual(initial.commits[0].parents, []);
+  const next = commit(f.origin, f.baseTree, f.base, 'Remote progress');
+  git(f.origin, ['update-ref', 'refs/heads/main', next]);
+  const history = await f.broker.history({ owner, projectId: 'demo', limit: 10 });
+  assert.equal(history.head, next);
+  assert.deepEqual(history.commits.map(item => item.sha), [next, f.base]);
+  assert.deepEqual(history.commits[0].parents, [f.base]);
+  assert.equal(history.commits[0].message, 'Remote progress');
+  assert.equal(history.commits[0].authorName, 'Fixture');
+  assert.equal(history.commits[0].authorEmail, 'fixture@example.com');
+  assert.ok(Number.isFinite(Date.parse(history.commits[0].date)));
+  await assert.rejects(f.broker.history({ owner, projectId: 'demo', branch: 'not-allowed' }), { code: 'BRANCH_NOT_ALLOWED' });
+  await assert.rejects(f.broker.history({ owner, projectId: 'missing' }), { code: 'PUBLICATION_DISABLED' });
+});
+
 test('broker commits exact staged bytes and preserves excluded files across successive workspace commits', async t => {
   const f = await fixture(t), workspaceId = randomUUID();
   const prepared = await stage(f, { workspaceId, changes: [

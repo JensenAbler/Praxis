@@ -237,6 +237,10 @@ export class CodeGit {
     });
     return this._submit(row);
   }
+  async history({ owner, projectId, branch, limit }) {
+    ownerValue(owner); this.workspaces._project(projectId, owner);
+    return this.broker.history({ owner, projectId, ...(branch ? { branch } : {}), limit });
+  }
   async diagnosis({ owner, projectId, limit }) {
     ownerValue(owner); this.workspaces._project(projectId, owner);
     return this.broker.diagnosis({ owner, projectId, limit });

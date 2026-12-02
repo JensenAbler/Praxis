@@ -17,6 +17,6 @@ export function createGitClient({ url = 'http://127.0.0.1:8793/call' } = {}) {
     }
     return data.data;
   };
-  return Object.fromEntries(['sync', 'commit', 'push', 'deploy', 'projectDeploy', 'restart', 'rollback', 'diagnosis', 'deploymentHistory', 'get', 'list', 'deploymentStatus', 'projectCreate', 'projectPublish', 'projectAdopt',
+  return Object.fromEntries(['sync', 'commit', 'push', 'deploy', 'projectDeploy', 'restart', 'rollback', 'history', 'diagnosis', 'deploymentHistory', 'get', 'list', 'deploymentStatus', 'projectCreate', 'projectPublish', 'projectAdopt',
     'releasePlan', 'releaseApply', 'releaseStatus', 'releaseHistory', 'releaseRollback'].map(action => [action, args => call(action, args)]));
 }

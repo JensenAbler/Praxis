@@ -15,6 +15,7 @@ export const brokerSchemas = {
   ...projectBrokerSchemas,
   ...releaseBrokerSchemas,
   sync: z.object({ ...base, projectId: project }).strict(),
+  history: z.object({ projectId: project, branch: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(100).default(20) }).strict(),
   commit: z.object({ ...base, workspaceId: id, projectId: project, baseCommit: oid, parentCommit: oid,
     revision: digest, stageId: id, message: z.string().min(1).max(2000).refine(x => x.trim() && !x.includes('\0')),
     author: z.object({ name: z.string().min(1).max(120).regex(/^[^<>\n\r\0]+$/), email: z.string().min(3).max(200).regex(/^[^<>\s\0]+$/) }).strict().optional() }).strict(),
@@ -134,6 +135,10 @@ export class GitBroker {
       AND (?=0 OR row_id<?) ORDER BY row_id DESC LIMIT ?`).all(owner, workspaceId || null, workspaceId || null, cursor, cursor, limit + 1);
     const hasMore = rows.length > limit, page = rows.slice(0, limit);
     return { operations: page.map(row => this.receipt(row)), hasMore, nextCursor: hasMore ? page.at(-1).row_id : null };
+  }
+  async history({ owner, projectId, branch, limit = 20 }) {
+    this.policy(projectId, owner);
+    return this.git.history(projectId, { branch, limit });
   }
   async deploymentStatus({ projectId, owner }) {
     const repo = this.policy(projectId, owner);

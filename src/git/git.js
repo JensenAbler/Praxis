@@ -168,6 +168,29 @@ export class TrustedGit {
     }
   }
 
+  async history(projectId, { branch, limit = 20 } = {}) {
+    const repository = this.repository(projectId);
+    branch = this.branch(repository, branch);
+    const remoteRef = `refs/heads/${branch}`;
+    const localRef = `refs/praxis-history/${randomUUID()}`;
+    try {
+      await this.command(repository, ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules',
+        repository.remoteUrl, `+${remoteRef}:${localRef}`]);
+      const result = await this.command(repository, ['log', `--max-count=${limit}`,
+        '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s', localRef], { maxBuffer: 1024 * 1024 });
+      const commits = result.stdout.toString('utf8').split(/\r?\n/).filter(Boolean).map(line => {
+        const fields = line.split('\0');
+        requireValue(fields.length === 6, 'Git returned an unsupported commit record.', 'GIT_HISTORY_INVALID');
+        const [sha, parents, authorName, authorEmail, date, message] = fields;
+        return { sha: oid(sha), parents: parents ? parents.split(' ').map(oid) : [],
+          authorName, authorEmail, date, message };
+      });
+      return { projectId, branch, head: commits[0]?.sha || null, commits };
+    } finally {
+      await this.command(repository, ['update-ref', '-d', localRef]).catch(() => {});
+    }
+  }
+
   async readTree(projectId, commit) {
     const repository = this.repository(projectId);
     const result = await this.command(repository, ['ls-tree', '-rz', '--full-tree', oid(commit)]);

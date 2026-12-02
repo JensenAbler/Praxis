@@ -35,7 +35,7 @@ export function createGitService(config) {
       const input = { ...parsed.data, owner: req.principal.extra.subject,
         ...(action === 'commit' ? { author: commitAuthorFor(req.principal.extra.clientHost) } : {}) };
       const data = action.startsWith('release') ? await broker.release(action, input) : action === 'get' ? await broker.observe(input)
-        : ['list', 'deploymentStatus', 'diagnosis', 'deploymentHistory'].includes(action) ? await broker[action](input) : broker.submit(action, input);
+        : ['list', 'history', 'deploymentStatus', 'diagnosis', 'deploymentHistory'].includes(action) ? await broker[action](input) : broker.submit(action, input);
       res.json({ ok: true, data });
     } catch (error) {
       const safe = error instanceof BrokerError || error instanceof ProjectError;
