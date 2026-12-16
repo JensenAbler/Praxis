@@ -1,5 +1,5 @@
 import { requireValue, readSafe, safePath, manifest } from './paths.js';
-import { ownedProjectId, adoptedProjectName } from '../git/projects.js';
+import { ownedProjectId, adoptedProjectName, currentValidationCommands } from '../git/projects.js';
 
 const COMMIT = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -18,6 +18,7 @@ export class CodeProjects {
     const project = JSON.parse(row.project_json);
     requireValue(project.id === row.project_id && project.owner === row.owner,
       'Saved project registration is inconsistent.', 'INVALID_CONFIGURATION');
+    project.validationCommands = currentValidationCommands(project);
     this.workspaces.projects.set(row.project_id, project);
     return project;
   }
@@ -88,7 +89,7 @@ export class CodeProjects {
       project = { id: row.project_id, owner: row.owner, name: metadata.name, template: metadata.template,
         repository: adopted ? metadata.repository : null, publication: adopted ? metadata.publication : 'local',
         revision: result.commit, snapshotPath,
-        validationCommands: metadata.validationCommands, runtime: metadata.runtime,
+        validationCommands: currentValidationCommands(metadata), runtime: metadata.runtime,
         instructions: adopted
           ? 'This existing repository was adopted by owner approval. Edit in a managed workspace and publish with git_commit and git_push. It deploys only through deployment_fast_forward when an owner has registered a target for it.'
           : 'This owner-created project is isolated from production. Run its validation commands before committing. Publish through project_publish once, then use git_commit and git_push for later updates.' };
@@ -100,6 +101,7 @@ export class CodeProjects {
         && result.repositoryUrl === metadata.repository && COMMIT.test(result.commit) && result.branch === 'main',
         'Project publication metadata is invalid.', 'BROKER_PROTOCOL_ERROR');
       project = { ...JSON.parse(previous.project_json), repository: metadata.repository, publication: metadata.publication };
+      project.validationCommands = currentValidationCommands(project);
     }
     const prior = this.db.prepare('SELECT create_operation_id FROM code_created_projects WHERE project_id=?').get(row.project_id);
     this.db.prepare(`INSERT INTO code_created_projects(project_id,owner,create_operation_id,project_json,updated_at) VALUES(?,?,?,?,?)

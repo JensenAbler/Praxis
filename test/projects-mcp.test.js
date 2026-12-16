@@ -14,6 +14,7 @@ import { createApp } from '../src/server.js';
 import { createCodingService } from '../src/code/server.js';
 import { createGitService } from '../src/git/server.js';
 import { TrustedGit } from '../src/git/git.js';
+import { NODE_VALIDATION_COMMANDS } from '../src/git/projects.js';
 
 test('authenticated MCP creates, edits, commits and publishes a new project, then recovers after service restart', { timeout: 60000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'praxis-new-project-mcp-'));
@@ -90,7 +91,7 @@ test('authenticated MCP creates, edits, commits and publishes a new project, the
   assert.equal((await call(client, 'project_create', createArgs)).operationId, created.operationId);
   assert.equal((await call(client, 'projects_list')).projects.length, 1);
   const project = await call(client, 'project_inspect', { projectId });
-  assert.deepEqual(project.validationCommands, [['npm', 'test']]);
+  assert.deepEqual(project.validationCommands, NODE_VALIDATION_COMMANDS);
   const workspace = await call(client, 'workspace_create', { projectId, baseRevision: project.revision, idempotencyKey: 'new-app-workspace' });
   const file = await call(client, 'file_read', { workspaceId: workspace.workspaceId, path: 'app.js' });
   const edited = await call(client, 'workspace_apply', { workspaceId: workspace.workspaceId, expectedRevision: file.revision, idempotencyKey: 'new-app-edit', changes: [

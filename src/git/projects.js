@@ -42,6 +42,24 @@ export function adoptedProjectName(repository) {
   return slug;
 }
 
+/**
+ * Node validation for a fresh workspace. Workspaces are copied without node_modules,
+ * so a bare `npm test` fails on any project with dependencies. Install from the lockfile
+ * first (no lifecycle scripts), the same way the registered Apocrypha validation does.
+ */
+export const NODE_VALIDATION_COMMANDS = Object.freeze([Object.freeze(['bash', '-lc',
+  'set -e; if [ -L node_modules ]; then rm node_modules; fi; '
+  + 'if [ -f package-lock.json ]; then npm ci --ignore-scripts --prefer-offline --no-audit --no-fund; fi; npm test'])]);
+const LEGACY_NODE_VALIDATION = JSON.stringify([['npm', 'test']]);
+
+/** Saved node projects keep their stored record; only the old bare default is read as the current one. */
+export function currentValidationCommands(project) {
+  const commands = project?.validationCommands || [];
+  if (project?.template === 'node' && JSON.stringify(commands) === LEGACY_NODE_VALIDATION)
+    return NODE_VALIDATION_COMMANDS.map(command => [...command]);
+  return commands;
+}
+
 /** Templates contain source only; provisioning never executes any template or user source. */
 export function projectScaffold(projectName, template) {
   check(name.safeParse(projectName).success && ['node', 'python', 'static'].includes(template), 'INVALID_ARGUMENT', 'Invalid project template.');
@@ -58,7 +76,7 @@ export function projectScaffold(projectName, template) {
     'app.js': `export function handler(request, response) {\n  response.writeHead(200, { 'content-type': 'application/json' });\n  response.end(JSON.stringify(request.url === '/healthz' ? { ok: true } : { message: '${projectName}' }));\n}\n`,
     'server.js': "import { createServer } from 'node:http';\nimport { handler } from './app.js';\nconst server = createServer(handler);\nserver.listen(Number(process.env.PORT || 3000), '0.0.0.0');\nlet closing = false;\nfor (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {\n  if (closing) return;\n  closing = true;\n  const deadline = setTimeout(() => process.exit(1), 25000);\n  server.close(error => { clearTimeout(deadline); process.exitCode = error ? 1 : 0; });\n});\n",
     'app.test.js': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { handler } from './app.js';\ntest('health endpoint reports readiness', () => {\n  let status, body;\n  handler({ url: '/healthz' }, { writeHead(code) { status = code; }, end(value) { body = value; } });\n  assert.equal(status, 200);\n  assert.deepEqual(JSON.parse(body), { ok: true });\n});\n"
-  }, validationCommands: [['npm', 'test']], runtime: 'node' };
+  }, validationCommands: NODE_VALIDATION_COMMANDS.map(command => [...command]), runtime: 'node' };
   if (template === 'python') return { files: { ...common,
     'README.md': `${common['README.md']}Run tests with \`python3 -m unittest discover -v\` and start with \`python3 app.py\`. The server uses \`PORT\` (default 3000) and exposes \`/healthz\`.\n`,
     'requirements.txt': '# Add application dependencies here.\n',
