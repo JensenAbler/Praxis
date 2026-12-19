@@ -360,3 +360,48 @@ test('ordinary edits produce small contextual diffs', t => {
   assert.match(diff.diff, /-line 500\n\+changed line 500/);
   assert.ok(!diff.diff.includes('line 400'));
 });
+
+test('project notes survive workspace changes, track anchors and reject competing versions', t => {
+  const f = fixture(t), { owner, workspaceId, workspaces: w } = f;
+  const projectId = 'demo', scope = { owner, projectId };
+  assert.equal(w.projectNoteRead(scope).version, 0);
+  const path = 'README.md', { sha256 } = w.read({ owner, workspaceId, path });
+  const args = { ...scope, expectedVersion: 0, entries: [
+    { kind: 'observation', text: 'PRIVATE_HANDOFF', anchor: { path, sha256 } },
+    { kind: 'hypothesis', text: 'Check this first', anchor: { path: 'removed.js', sha256 } },
+  ], idempotencyKey: 'note-write-1' };
+  const first = w.projectNoteWrite(args);
+  assert.equal(first.version, 1);
+  const pointer = w.projectInspect(scope).projectNote;
+  assert.deepEqual(pointer.checks.map(c => c.state), ['matches', 'missing']);
+  assert.doesNotMatch(JSON.stringify(pointer), /PRIVATE_HANDOFF/);
+  assert.equal(w.read({ ...scope, path: 'src/hello.js' }).projectNote, undefined);
+  assert.equal(w.read({ ...scope, path }).projectNote.checks.length, 1);
+  assert.equal(w.projectNoteRead({ ...scope, owner: 'other' }).version, 0);
+  assert.equal(w.projectInspect({ ...scope, owner: 'other' }).projectNote, undefined);
+  assert.throws(() => w.projectNoteRead({ ...scope, owner: 'other', version: 1 }), { code: 'NOT_FOUND' });
+  assert.throws(() => w.projectNoteWrite({ ...args, projectId: 'missing' }), { code: 'NOT_FOUND' });
+  assert.equal(w.inspect({ owner, workspaceId }).dirty, false);
+  writeFileSync(join(f.workspacePath, path), 'changed');
+  assert.equal(w.read({ owner, workspaceId, path }).projectNote.checks[0].state, 'changed');
+  assert.equal(w.inspect({ owner, workspaceId }).projectNote.checks[0].state, 'changed');
+  const again = f.reopen();
+  const fresh = again.create({ ...scope, baseRevision: '0123456789abcdef', idempotencyKey: 'new-workspace-note' });
+  assert.deepEqual(fresh.result.projectNote, pointer);
+  assert.throws(() => again.projectNoteWrite({ ...args, idempotencyKey: 'racing-note' }), { code: 'REVISION_CONFLICT' });
+  assert.throws(() => again.projectNoteWrite({ ...args, entries: [] }), { code: 'IDEMPOTENCY_CONFLICT' });
+  again.projectNoteWrite({ ...args, entries: [], expectedVersion: 1, idempotencyKey: 'clear-note' });
+  assert.deepEqual(again.projectNoteWrite(args), first);
+  assert.deepEqual(again.projectNoteRead(scope).entries, []);
+  assert.equal(again.projectNoteRead({ ...scope, version: 1 }).currentVersion, 2);
+  assert.deepEqual(again.projectNoteRead({ ...scope, version: 1 }).entries, args.entries);
+});
+
+test('a rejected note never advances its version', t => {
+  const { workspaces: w, owner } = fixture(t);
+  const args = { owner, projectId: 'demo', idempotencyKey: 'bad-note', expectedVersion: 0 };
+  const entry = { kind: 'decision', text: 'x' };
+  assert.throws(() => w.projectNoteWrite({ ...args, entries: [{ ...entry, anchor: { path: '../bad', sha256: 'a'.repeat(64) } }] }), { code: 'PATH_REJECTED' });
+  assert.throws(() => w.projectNoteWrite({ ...args, entries: Array(4).fill({ ...entry, text: '界'.repeat(1000) }) }), { code: 'VALIDATION_ERROR' });
+  assert.equal(w.projectNoteRead(args).version, 0);
+});

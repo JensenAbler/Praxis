@@ -1,3 +1,4 @@
+import { ProjectNotes } from './project-notes.js';
 import { mkdirSync, existsSync, lstatSync, writeFileSync, readFileSync, renameSync, unlinkSync,
   chmodSync, openSync, closeSync, fsyncSync, readSync, rmSync } from 'node:fs';
 import { resolve, join, dirname, relative, isAbsolute, sep } from 'node:path';
@@ -75,6 +76,7 @@ export class WorkspaceManager {
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_snapshot_overrides (
       project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, snapshot_path TEXT NOT NULL,
       operation_id TEXT NOT NULL, updated_at TEXT NOT NULL);`);
+    this.notes = new ProjectNotes(store);
     this.recover();
   }
 
@@ -140,11 +142,11 @@ export class WorkspaceManager {
     requireValue(Boolean(projectId) !== Boolean(workspaceId), 'Specify exactly one of projectId or workspaceId.');
     if (projectId) {
       const project = this._project(projectId, owner);
-      return { root: project.snapshotPath, revision: project.revision, state: manifest(project.snapshotPath) };
+      return { root: project.snapshotPath, projectId, revision: project.revision, state: manifest(project.snapshotPath) };
     }
     const row = this._row(owner, workspaceId);
     this._ready(row); this._idle(row);
-    return { root: row.path, state: this._refresh(row), revision: row.revision };
+    return { root: row.path, projectId: row.project_id, state: this._refresh(row), revision: row.revision };
   }
   _operation(row) {
     return { operationId: row.id, workspaceId: row.workspace_id, kind: row.kind, status: row.status,
@@ -196,6 +198,7 @@ export class WorkspaceManager {
           }
           const state = manifest(row.path);
           return this._finish(operation, { ...publicWorkspace(row), status: 'ready', revision: state.revision,
+            ...this.notes.pointer(row.owner, row.project_id, state.entries),
             sourceFreshness: this.sourceFreshness(row.owner, row.project_id, row.base_revision, true) });
         }
         if (operation.kind === 'remove') {
@@ -272,6 +275,19 @@ export class WorkspaceManager {
     return facts;
   }
 
+  projectNoteRead({ owner, projectId, version }) {
+    ownerCheck(owner);
+    this._project(projectId, owner);
+    return this.notes.read(owner, projectId, version);
+  }
+
+  projectNoteWrite(input) {
+    ownerCheck(input.owner);
+    this._project(input.projectId, input.owner);
+    keyCheck(input.idempotencyKey);
+    return this.notes.save(input);
+  }
+
   projectsList({ owner }) {
     ownerCheck(owner);
     return { projects: [...this.projects.values()].filter(project => !project.owner || project.owner === owner).map(project => this._project(project.id, owner)).map(project => ({ projectId: project.id, name: project.name,
@@ -281,7 +297,8 @@ export class WorkspaceManager {
   }
   projectInspect({ owner, projectId }) {
     ownerCheck(owner); const project = this._project(projectId, owner), state = manifest(project.snapshotPath);
-    return { ...this._publicProject(project), sourceFreshness: this.sourceFreshness(owner, projectId, project.revision, true), sourceDigest: state.revision, fileCount: Object.keys(state.entries).length, bytes: state.bytes };
+    return { ...this._publicProject(project), ...this.notes.pointer(owner, projectId, state.entries),
+      sourceFreshness: this.sourceFreshness(owner, projectId, project.revision, true), sourceDigest: state.revision, fileCount: Object.keys(state.entries).length, bytes: state.bytes };
   }
   create({ owner, projectId, baseRevision, idempotencyKey, label = '' }) {
     ownerCheck(owner); requireValue(typeof label === 'string' && label.length <= 100, 'label must be at most 100 characters.');
@@ -321,7 +338,8 @@ export class WorkspaceManager {
         message: 'The command may be changing files. This is the last stored revision; source inspection resumes after the job ends.' };
       const state = this._refresh(row), baseline = parseEntries(row.baseline_json);
       const issues = Object.entries(state.entries).filter(([, entry]) => entry.kind === 'unsafe').map(([path, entry]) => ({ path, issue: entry.issue }));
-      return { ...information, ...publicWorkspace(row), inspectionStatus: 'ready', revisionVerified: true,
+      return { ...information, ...publicWorkspace(row), ...this.notes.pointer(owner, row.project_id, state.entries),
+        inspectionStatus: 'ready', revisionVerified: true,
         dirty: !same(state.entries, baseline), fileCount: Object.keys(state.entries).length, bytes: state.bytes,
         issues: issues.slice(0, 100), issuesTruncated: issues.length > 100 };
     });
@@ -339,7 +357,7 @@ export class WorkspaceManager {
     requireValue(Number.isSafeInteger(startLine) && startLine >= 1 && Number.isSafeInteger(startColumn) && startColumn >= 1
       && Number.isSafeInteger(lineCount) && lineCount >= 1 && lineCount <= 200, 'startLine/startColumn must be positive and lineCount 1–200.');
     return this.store.transaction(() => {
-      const { root, revision } = this._source(source), content = readSafe(root, path), lines = textOf(content).split('\n');
+      const { root, revision, projectId } = this._source(source), content = readSafe(root, path), lines = textOf(content).split('\n');
       const selected = []; let characters = 0, nextPosition = null;
       for (let index = startLine - 1; index < Math.min(lines.length, startLine - 1 + lineCount); index++) {
         const column = index === startLine - 1 ? startColumn : 1;
@@ -353,7 +371,9 @@ export class WorkspaceManager {
         selected.push({ number: index + 1, ...(column > 1 ? { column } : {}), text: line }); characters += line.length;
         nextPosition = index + 1 < lines.length ? { line: index + 2, column: 1 } : null;
       }
-      return { path, revision, sha256: sha256(content),
+      const digest = sha256(content);
+      return { path, revision, sha256: digest,
+        ...this.notes.pointer(source.owner, projectId, { [path]: { sha256: digest } }, path),
         ...(source.projectId ? { sourceFreshness: this.sourceFreshness(source.owner, source.projectId, revision, true) } : {}), startLine, startColumn, lines: selected,
         nextPosition, nextLine: nextPosition?.line ?? null, columnUnit: 'utf16_code_units', totalLines: lines.length };
     });

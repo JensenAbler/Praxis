@@ -538,3 +538,20 @@ test('usage report authenticates, measures instrumentation and survives telemetr
   assert.ok(emitted.some(e=>e.event==='mcp_audit_failed'));
   assert.doesNotMatch(JSON.stringify(emitted),/SECRET/);
 });
+
+test('authenticated project handoff is discoverable across MCP sessions without copying text into file reads', async t => {
+  const f = await fixture(t), first = await f.connect('praxis:code praxis:probe');
+  const projectId = 'fixture', path = 'answer.js';
+  const source = await call(first, 'file_read', { projectId, path });
+  const entries = [{ kind: 'question', text: 'PRIVATE_HANDOFF', anchor: { path, sha256: source.sha256 } }];
+  const written = await call(first, 'project_note_write', { projectId, expectedVersion: 0, entries, idempotencyKey: 'handoff-test' });
+  assert.equal(written.version, 1);
+  const next = await f.connect('praxis:code praxis:probe');
+  const found = await call(next, 'file_read', { projectId, path });
+  assert.equal(found.projectNote.checks[0].state, 'matches');
+  assert.doesNotMatch(JSON.stringify(found), /PRIVATE_HANDOFF/);
+  assert.deepEqual((await call(next, 'project_note_read', { projectId })).entries, entries);
+  const probe = await f.connect('praxis:probe');
+  const denied = await probe.callTool({ name: 'project_note_read', arguments: { projectId } });
+  assert.equal(denied.structuredContent.error.code, 'AUTHORIZATION_REQUIRED');
+});
