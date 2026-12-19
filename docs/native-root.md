@@ -159,3 +159,18 @@ ancestry are labeled different. Use project_sync for current main.
 Detailed responses include up to eight changed paths from that single commit
 when captured by this version. Older receipts may lack paths. The existing
 revision and publication checks still apply.
+
+### Resuming interrupted work
+
+Read the first page of `operations_list`. Its additive `recovery` view separates
+active jobs, unfinished workspace mutations, pending or uncertain Git receipts,
+and staged uploads. The latest terminal records and unsuccessful jobs are
+historical evidence. They do not establish unresolved damage or a safe retry.
+Each section shows at most five entries. When hasMore is true use the dedicated
+job, workspace or Git lists for history. The outer cursor pages only workspace
+receipts. A workspace filter excludes host uploads and unrelated work.
+A null section means unavailable or out of scope. Times are local receipt
+updates. The view cannot observe another chat's intentions, live release
+operations, arbitrary host side effects or user approvals. Use release history
+and independent checks as appropriate. Never infer permission to repeat work
+or delete staging files from a quiet or failed operation.

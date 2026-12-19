@@ -1,3 +1,4 @@
+import { recoveryView } from './recovery.js';
 import { patronusCall } from '../patronus/client.js';
 import express from 'express';
 import { resourceJson, transportPolicy } from '../transport.js';
@@ -130,9 +131,14 @@ export async function createCodingService(config) {
             indexedJobExcerpts: { headBytes: CODE_JOB_LIMITS.logBytes, tailBytes: CODE_JOB_LIMITS.tailBytes },
             compatibilityWorkspaces: 'Immutable workspace/export tools retain their source-snapshot semantics. Direct host tools and commands are unrestricted and support live files of any size.' },
           disabled: [],
-          recovery: 'Use projects_list, workspaces_list and jobs_list to recover source work; use host_projects_list for operational data. Inspect job_status before repeating work and preserve keys after uncertainty. Native raw logs remain on disk.'
+          recovery: 'Start with operations_list for active jobs, pending edits, Git receipts and staged uploads. Use projects_list, workspaces_list and jobs_list to recover source work; use host_projects_list for operational data. Inspect job_status before repeating work and preserve keys after uncertainty. Native raw logs remain on disk.'
         } : {})
       } : await (() => {
+        if (req.body.action === 'operations_list' && !args.cursor) {
+          const page = workspaces.operationsList({ ...args, owner });
+          return { ...page, recovery: recoveryView({ db: store.db, owner, workspaceId: args.workspaceId,
+            gitEnabled: Boolean(git), uploadsDb: native ? host.db : null }) };
+        }
         if (tool.target === 'patronus') return patronusCall(req.body.action, args).catch(error => { throw new WorkspaceError(error.code || 'BACKEND_UNAVAILABLE', error.message); });
         if (tool.target === 'host' && !native) throw new WorkspaceError('NATIVE_EXECUTION_REQUIRED', 'Host access requires the native-root service. This compatibility instance only serves workspace tools.');
         if (tool.target === 'git' && !git) throw new WorkspaceError('PUBLICATION_DISABLED', 'Publishing is not configured on this service.');

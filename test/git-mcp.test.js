@@ -143,6 +143,14 @@ test('authenticated MCP independently syncs, commits, pushes main, and recovers 
   assert.equal(history.head, committed.result.commit);
   assert.deepEqual(history.commits[0].parents, [f.base]);
   assert.equal(history.commits[0].message, 'Correct the fixture answer');
+  const page = await call(recovery, 'operations_list', { workspaceId, limit: 1 });
+  assert.equal(page.recovery.recent.items.find(row => row.kind === 'push').operationId, push.operationId);
+  assert.equal(page.recovery.stagedUploads, null);
+  assert.deepEqual(page.recovery.pendingGit.items, []);
+  assert.ok(page.nextCursor);
+  const older = await call(recovery, 'operations_list', { workspaceId, cursor: page.nextCursor });
+  assert.equal(older.recovery, undefined);
+  assert.equal(older.operations.length, 1);
   const recovered = await call(recovery, 'git_operations_list', { workspaceId });
   assert.deepEqual(recovered.operations.map(operation => operation.kind), ['push', 'commit']);
   assert.equal((await terminal(recovery, commit.operationId)).result.commit, committed.result.commit);
