@@ -195,7 +195,8 @@ export class WorkspaceManager {
             writeDurable(row.path, path, source, entry.mode);
           }
           const state = manifest(row.path);
-          return this._finish(operation, { ...publicWorkspace(row), status: 'ready', revision: state.revision });
+          return this._finish(operation, { ...publicWorkspace(row), status: 'ready', revision: state.revision,
+            sourceFreshness: this.sourceFreshness(row.owner, row.project_id, row.base_revision, true) });
         }
         if (operation.kind === 'remove') {
           const workspaceRoot = dirname(row.path);
@@ -235,15 +236,52 @@ export class WorkspaceManager {
     }
   }
 
+  // These local observations never stand in for a remote main check. A
+  // receipt can be recovered late. Only claim ancestry for a known parent.
+  sourceFreshness(owner, projectId, snapshotCommit, detailed = false) {
+    const registered = this.db.prepare('SELECT updated_at FROM project_snapshot_overrides WHERE project_id=? AND revision=?')
+      .get(projectId, snapshotCommit);
+    const facts = { snapshotCommit, snapshotRegisteredAt: registered?.updated_at ?? null,
+      remoteCheckedAt: null, relationToKnownPush: 'unknown' };
+    // Workspaces can also be served without a Git adapter.
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_git_requests'").get()) return facts;
+    const push = this.db.prepare(`SELECT updated_at,request_json,receipt_json FROM code_git_requests
+      WHERE owner=? AND project_id=? AND kind='push' AND integrated=1
+      ORDER BY updated_at DESC,row_id DESC LIMIT 1`).get(owner, projectId);
+    if (!push) return facts;
+    const result = JSON.parse(push.receipt_json).result;
+    if (result?.branch !== 'main' || !result.commit) return facts;
+    facts.lastObservedPush = { commit: result.commit, observedAt: push.updated_at };
+    if (result.commit === snapshotCommit) return { ...facts, relationToKnownPush: 'same' };
+    const commitId = JSON.parse(push.request_json).commitOperationId;
+    const commit = this.db.prepare(`SELECT receipt_json FROM code_git_requests
+      WHERE owner=? AND project_id=? AND id=? AND kind='commit' AND integrated=1`)
+      .get(owner, projectId, commitId);
+    const change = commit && JSON.parse(commit.receipt_json).result;
+    const matched = change?.commit === result.commit;
+    facts.relationToKnownPush = matched && change.parentCommit === snapshotCommit ? 'behind' : 'different';
+    if (facts.relationToKnownPush === 'behind') {
+      facts.notice = 'Snapshot predates a known push. Use project_sync for current main or continue on this snapshot intentionally.';
+    }
+    if (detailed && matched) {
+      const row = this.db.prepare(`SELECT json_extract(snapshot_json,'$.changedPaths') AS paths,
+        json_extract(snapshot_json,'$.changedPathCount') AS count FROM code_git_requests WHERE id=?`)
+        .get(commitId);
+      if (row?.paths) Object.assign(facts.lastObservedPush, { changedPaths: JSON.parse(row.paths), changedPathCount: row.count });
+    }
+    return facts;
+  }
+
   projectsList({ owner }) {
     ownerCheck(owner);
     return { projects: [...this.projects.values()].filter(project => !project.owner || project.owner === owner).map(project => this._project(project.id, owner)).map(project => ({ projectId: project.id, name: project.name,
-      repository: project.repository, revision: project.revision, instructionsAvailable: Boolean(project.instructions) })),
+      repository: project.repository, revision: project.revision,
+      sourceFreshness: this.sourceFreshness(owner, project.id, project.revision), instructionsAvailable: Boolean(project.instructions) })),
       nextStep: 'Use project_inspect with a projectId to read its instructions, validation commands, and source limits.' };
   }
   projectInspect({ owner, projectId }) {
     ownerCheck(owner); const project = this._project(projectId, owner), state = manifest(project.snapshotPath);
-    return { ...this._publicProject(project), sourceDigest: state.revision, fileCount: Object.keys(state.entries).length, bytes: state.bytes };
+    return { ...this._publicProject(project), sourceFreshness: this.sourceFreshness(owner, projectId, project.revision, true), sourceDigest: state.revision, fileCount: Object.keys(state.entries).length, bytes: state.bytes };
   }
   create({ owner, projectId, baseRevision, idempotencyKey, label = '' }) {
     ownerCheck(owner); requireValue(typeof label === 'string' && label.length <= 100, 'label must be at most 100 characters.');
@@ -315,7 +353,8 @@ export class WorkspaceManager {
         selected.push({ number: index + 1, ...(column > 1 ? { column } : {}), text: line }); characters += line.length;
         nextPosition = index + 1 < lines.length ? { line: index + 2, column: 1 } : null;
       }
-      return { path, revision, sha256: sha256(content), startLine, startColumn, lines: selected,
+      return { path, revision, sha256: sha256(content),
+        ...(source.projectId ? { sourceFreshness: this.sourceFreshness(source.owner, source.projectId, revision, true) } : {}), startLine, startColumn, lines: selected,
         nextPosition, nextLine: nextPosition?.line ?? null, columnUnit: 'utf16_code_units', totalLines: lines.length };
     });
   }

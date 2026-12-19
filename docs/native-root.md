@@ -147,3 +147,15 @@ lifecycle records. Head is budgeted at 3 KiB of serialized entries, up to
 `excerpt`, `all-observed`, `capture-gap` or `unknown` for legacy data.
 A zero gap does not recover runner loss or imply binary completeness.
 Use retained log queries or inspect the raw streams for exact bytes.
+
+### Source freshness
+
+Project list, inspection, project file reads and new workspace receipts expose
+`sourceFreshness`. The snapshot registration time and last locally observed
+successful main push are separate facts. No remote lookup occurs during these
+calls. A workspace receipt records creation-time facts, including on retry.
+Only a known direct parent is labeled behind. Different commits with unknown
+ancestry are labeled different. Use project_sync for current main.
+Detailed responses include up to eight changed paths from that single commit
+when captured by this version. Older receipts may lack paths. The existing
+revision and publication checks still apply.

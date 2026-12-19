@@ -94,6 +94,8 @@ export class CodeGit {
         input_json TEXT NOT NULL, request_json TEXT NOT NULL, snapshot_json TEXT,
         receipt_json TEXT NOT NULL, integrated INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(owner,idempotency_key));
+      CREATE INDEX IF NOT EXISTS code_git_push_lookup ON code_git_requests(owner,project_id,updated_at DESC,row_id DESC)
+        WHERE kind='push' AND integrated=1;
       CREATE INDEX IF NOT EXISTS code_git_owner ON code_git_requests(owner,row_id DESC);
       CREATE TABLE IF NOT EXISTS code_git_workspace_heads (
         workspace_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, commit_hash TEXT NOT NULL,
@@ -174,7 +176,10 @@ export class CodeGit {
       directorySync(preparing); renameSync(preparing, stageRoot); directorySync(this.outboxDirectory);
       return this._prepare({ owner, idempotencyKey, input, projectId: snapshot.projectId, workspaceId, operationId,
         request: { workspaceId, projectId: snapshot.projectId, baseCommit: snapshot.baseCommit, parentCommit,
-          revision: snapshot.state.revision, idempotencyKey, message, stageId }, snapshot: snapshot.state });
+          revision: snapshot.state.revision, idempotencyKey, message, stageId }, snapshot: {
+            ...snapshot.state, changedPaths: entries.slice(0, 8).map(entry => entry.path),
+            changedPathCount: entries.length,
+          } });
     });
   }
 

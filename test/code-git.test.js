@@ -311,3 +311,32 @@ test('operation and release waits return once settled, or at their bound without
   assert.equal(release.wait.settled, true);
   assert.equal(states.length, 0);
 });
+
+test('a published change is visible before sync without blocking a pinned checkout', async t => {
+  const f = fixture(t), { owner, workspaceId, git, workspaces } = f;
+  const projectId = 'podcast-discord';
+  const inspect = () => workspaces.projectInspect({ owner, projectId }).sourceFreshness;
+  assert.equal(inspect().relationToKnownPush, 'unknown');
+  const commit = await git.commit({ owner, workspaceId, expectedRevision: f.edit(),
+    idempotencyKey: 'fresh-commit', message: 'Change service contract' });
+  assert.equal(inspect().lastObservedPush, undefined);
+  const push = await git.push({ owner, commitOperationId: commit.operationId, idempotencyKey: 'fresh-push' });
+  assert.equal(push.status, 'completed');
+  const facts = inspect();
+  assert.equal(facts.snapshotCommit, BASE);
+  assert.equal(facts.remoteCheckedAt, null);
+  assert.equal(workspaces.sourceFreshness(owner, projectId, commit.result.commit).relationToKnownPush, 'same');
+  assert.equal(facts.relationToKnownPush, 'behind');
+  assert.equal(facts.lastObservedPush.commit, commit.result.commit);
+  assert.deepEqual(facts.lastObservedPush.changedPaths, ['main.js']);
+  assert.equal(workspaces.projectsList({ owner }).projects[0].sourceFreshness.relationToKnownPush, 'behind');
+  assert.deepEqual(workspaces.read({ owner, projectId, path: 'main.js' }).sourceFreshness, facts);
+  assert.equal(workspaces.sourceFreshness('another', projectId, BASE).lastObservedPush, undefined);
+  const pinned = workspaces.create({ owner, projectId, baseRevision: BASE, idempotencyKey: 'fresh-pin' });
+  assert.deepEqual(pinned.result.sourceFreshness, facts);
+  await git.sync({ owner, projectId, idempotencyKey: 'fresh-sync' });
+  assert.ok(inspect().snapshotRegisteredAt);
+  assert.equal(inspect().relationToKnownPush, 'different');
+  assert.equal(inspect().notice, undefined);
+  assert.equal(workspaces.inspect({ owner, workspaceId: pinned.workspaceId }).baseRevision, BASE);
+});
