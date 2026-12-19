@@ -100,6 +100,7 @@ export async function createCodingService(config) {
           deployment: 'Podcast-discord supports exact-main fast-forward, matched npm dependency bundles, operational diagnosis, recorded restart and rollback. Owner-created projects deploy as stateless Node/Python/static HTTP services on a separate origin, with at most five apps and bounded resources. Production observations distinguish process health, recorded login and live provider behavior.' } : { enabled: false },
         selfImprovement: { enabled: Boolean(config.selfUpdateEnabled),
           workflow: ['project_sync(praxis)', 'edit/check/review', 'git_commit/git_push', 'project_sync(praxis)', 'praxis_release_plan', 'praxis_release_status', 'praxis_release_apply'],
+          ...(native ? { componentCheck: 'Use project_inspect(praxis).componentCheck before planning and after activation to compare the workspace, app, services and installed helpers.' } : {}),
           boundary: 'Only the coding application and data-only tool manifest change. Installed gateway, authentication, Git/deployment adapters, updater and privileged policies require the independent owner path.',
           recovery: 'Protected release tools remain reachable when the coding backend fails. Exact-input retry of a restoration_failed activation explicitly resumes its recorded restoration. No database restore or blind job restart.' },
         limits: { jobs: CODE_JOB_LIMITS, workspaces: WORKSPACE_LIMITS, requestBytes: transportPolicy().requestBytes, transport: transportPolicy(), fileReadLines: 200,

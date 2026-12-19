@@ -298,6 +298,11 @@ export class WorkspaceManager {
   projectInspect({ owner, projectId }) {
     ownerCheck(owner); const project = this._project(projectId, owner), state = manifest(project.snapshotPath);
     return { ...this._publicProject(project), ...this.notes.pointer(owner, projectId, state.entries),
+      ...(this.native && projectId === 'praxis' ? { componentCheck: {
+        tool: 'job_start', scope: 'Run in the candidate Praxis workspace with its expectedRevision.',
+        argv: ['python3', '-I', '-B', '/srv/praxis-app/current/scripts/release-components.py'],
+        verify: 'After activation append --verify and the full pushed app commit. Read outcome and control differences. Exit 1 means review, 2 means mismatch or unknown.',
+      } } : {}),
       sourceFreshness: this.sourceFreshness(owner, projectId, project.revision, true), sourceDigest: state.revision, fileCount: Object.keys(state.entries).length, bytes: state.bytes };
   }
   create({ owner, projectId, baseRevision, idempotencyKey, label = '' }) {

@@ -68,3 +68,33 @@ the repository copy so `npm test` fails early. Entries match exact schemas, so a
 entry becomes inert once its change is live. Widening an existing tool avoids the
 client reconnect a new tool would need: servers validate calls, not the client's
 cached schema.
+
+## Component evidence on Alpha
+
+Use the componentCheck command from project_inspect for Praxis. Run it via
+job_start from the reviewed Praxis workspace with its expectedRevision.
+Use the installed command so an unreviewed candidate cannot supply the
+parser. The check reads source without importing candidate modules.
+
+    python3 -I -B /srv/praxis-app/current/scripts/release-components.py
+
+Before release, compare sourceDeltaFromApp with controlReview and
+existingControlDifferences. Each list reports its total and up to 12 paths.
+The check uses installed and proposed static dependency graphs plus owner
+components, protected non-source files and package metadata. It does not
+evaluate runtime behavior, compare full dependency installations or approve
+policy, changes to tool schemas or any maintenance. Check the actual release
+plan for compatibility. An app release updates the coding backend and
+manifest. Control differences require separate review even if the app passes.
+
+After activation, run in the same unchanged workspace with --verify followed
+by the full pushed app commit. Check the release receipt for authenticated
+health as well. Compare process working directories and entry points against
+the selected releases and installed helper bytes against control. This
+observation cannot attest to in-memory code or end-to-end behavior.
+
+Exit 0 means no new control changes in planning mode or matching checked
+components in verification mode. Exit 1 means review control changes or an
+app match with different control files. Exit 2 means unknown, installation
+unconfirmed or app mismatch. An old control commit alone is not a failure.
+Do not retry a deployment solely on the basis of this diagnostic.
