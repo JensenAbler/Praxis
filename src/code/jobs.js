@@ -274,6 +274,46 @@ export class CodeJobs {
     };
   }
 
+  // The rolling tail and immutable head have independent sequence numbers.
+  // Count observed UTF-8 bytes to avoid overlap even within a single long line.
+  outputPreview(job, retention, recent) {
+    const terminal = !ACTIVE.includes(job.status);
+    const observed = retention.observedOutputBytes;
+    if (observed === null || retention.observationStartsAfterLegacyHead) {
+      return { terminal, coverage: 'unknown', omittedObservedBytes: null };
+    }
+    let missing = observed - recent.reduce((n, row) =>
+      n + (row.stream === 'system' ? 0 : Buffer.byteLength(row.text)), 0);
+    const head = [];
+    // Avoid repeating the beginning on every unfinished wait. Budget includes
+    // JSON escaping, and the legacy recentOutput budget is unchanged.
+    if (terminal && missing > 0) {
+      let room = 3072;
+      const rows = this.db.prepare(`SELECT stream,CAST(text AS BLOB) AS data FROM code_records
+        WHERE job_id=? AND stream!='system' ORDER BY sequence LIMIT 64`).iterate(job.id);
+      for (const row of rows) {
+        const data = Buffer.from(row.data);
+        let part = utf8Prefix(data, Math.min(missing, room));
+        let entry, cost;
+        while (part.length) {
+          entry = { stream: row.stream, text: part.toString('utf8') };
+          cost = Buffer.byteLength(JSON.stringify(entry)) + 1;
+          if (cost <= room) break;
+          part = utf8Prefix(part, Math.min(part.length - 1, Math.floor(part.length * room / cost)));
+        }
+        if (!part.length) break;
+        head.push(entry);
+        room -= cost;
+        missing -= part.length;
+        if (part.length < data.length || !missing || !room) break;
+      }
+    }
+    return { terminal, coverage: retention.runnerLogLoss ? 'capture-gap'
+      : !terminal ? 'in-progress' : missing ? 'excerpt' : 'all-observed',
+      omittedObservedBytes: missing, ...(head.length ? { head } : {}),
+      ...(missing || retention.runnerLogLoss ? { next: 'Read job_logs or available rawLogs for more. The end is in recentOutput.' } : {}) };
+  }
+
   get({ owner, jobId, includeCommand = false }) {
     requireValue(typeof includeCommand === 'boolean', 'includeCommand must be boolean.');
     return this.store.transaction(() => {
@@ -298,7 +338,9 @@ export class CodeJobs {
         if (!room) break;
       }
       const dependencyBundle = this.db.prepare('SELECT bundle_id,manifest_json FROM code_dependency_bundles WHERE job_id=?').get(jobId);
-      return { ...publicJob(job, !includeCommand), outputRetention: this.outputRetention(job),
+      const outputRetention = this.outputRetention(job);
+      return { ...publicJob(job, !includeCommand), outputRetention,
+        outputPreview: this.outputPreview(job, outputRetention, records),
         ...(dependencyBundle ? { preparedDependenciesId: dependencyBundle.bundle_id, dependencyBundle: JSON.parse(dependencyBundle.manifest_json) } : {}),
         recentOutput: { view: hasTail ? 'tail' : 'head', records: records.reverse(),
           excerpt: true, explanation: 'A bounded recent-output excerpt, not a parsed test result. Inspect the recorded exit code and output; use job_logs for more.' } };
@@ -324,7 +366,7 @@ export class CodeJobs {
       terminal = !ACTIVE.includes(this.row(owner, jobId).status);
     }
     const job = this.get({ owner, jobId, includeCommand });
-    return { ...job, wait: { terminal: !ACTIVE.includes(job.status), waitedMs: Date.now() - started, waitSeconds,
+    return { ...job, wait: { terminal: !ACTIVE.includes(job.status), outcome: ACTIVE.includes(job.status) ? 'timeout' : 'terminal', waitedMs: Date.now() - started, waitSeconds,
       ...(ACTIVE.includes(job.status) ? { next: 'Still active. Call job_wait again with the same jobId; waiting never restarts or repeats the job.' } : this.nextRevision(owner, job)) } };
   }
 

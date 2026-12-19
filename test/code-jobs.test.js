@@ -512,6 +512,8 @@ test('a durable rolling tail retains the final summary after the head cap withou
   const status = reopened.get({ owner: 'jensen', jobId: job.id });
   assert.equal(status.status, 'completed');
   assert.equal(status.outputBytes, CODE_JOB_LIMITS.logBytes);
+  assert.equal(status.outputPreview.coverage, 'excerpt');
+  assert.ok(status.outputPreview.head[0].text.startsWith('xxx'));
   assert.equal(status.outputRetention.headLimitReached, true);
   assert.equal(status.outputRetention.runnerLogLoss, false);
   assert.equal(status.outputRetention.completeOriginalOutput, false);
@@ -605,6 +607,7 @@ test('terminal drain reaches the newest available summary past its bounded seque
   const status = f.jobs.get({ owner: 'jensen', jobId: job.id });
   assert.equal(status.status, 'completed');
   assert.ok(status.recentOutput.records.some(row => row.text.includes('FINAL: 76 passed, 0 failed')));
+  assert.equal(status.outputPreview.coverage, 'capture-gap');
   assert.equal(status.outputRetention.runnerLogLoss, true);
   assert.ok(status.outputRetention.skippedContainerLogBytes > 2000000);
   assert.equal(status.outputRetention.completeOriginalOutput, false);
@@ -675,4 +678,41 @@ test('manager recreation preserves an unfinished stderr record continuation with
   assert.equal(recovered, payload);
   assert.equal(reopened.get({ owner: 'jensen', jobId: job.id }).outputRetention.runnerLogLoss, false);
   assert.equal(f.runner.started, 1);
+});
+
+test('completed wait shows missing head once with exact observed byte gap and separate streams', async t => {
+  const f = fixture(t);
+  const job = f.jobs.start(request()); await f.jobs.tick();
+  const name = containerName(job.id);
+  const out = 'BEGIN🙂' + '🙂'.repeat(2500);
+  const err = 'FINAL warning\n';
+  const rows = f.runner.containers.get(name).records;
+  rows.push({ timestamp: '2026-01-01T00:00:00.100Z', stream: 'stdout', text: out },
+    { timestamp: '2026-01-01T00:00:00.200Z', stream: 'stderr', text: err });
+  f.runner.complete(name); await f.jobs.tick();
+  const result = await f.jobs.wait({ owner: 'jensen', jobId: job.id });
+  assert.equal(result.wait.outcome, 'terminal');
+  const { head, omittedObservedBytes } = result.outputPreview;
+  assert.equal(head[0].stream, 'stdout');
+  assert.ok(head[0].text.startsWith('BEGIN🙂'));
+  assert.equal(result.recentOutput.records.at(-1).stream, 'stderr');
+  const shown = [...head, ...result.recentOutput.records].map(r => r.text).join('');
+  assert.ok(!shown.includes('�'));
+  assert.equal(Buffer.byteLength(shown) + omittedObservedBytes, Buffer.byteLength(out + err));
+  assert.ok(omittedObservedBytes > 0);
+});
+
+test('short jobs stay compact and waiting does not imply completion', async t => {
+  const f = fixture(t);
+  const job = f.jobs.start(request()); await f.jobs.tick();
+  const active = await f.jobs.wait({ owner: 'jensen', jobId: job.id, waitSeconds: 1 });
+  assert.equal(active.wait.outcome, 'timeout');
+  assert.equal(active.outputPreview.terminal, false);
+  const name = containerName(job.id);
+  f.runner.containers.get(name).records.push({ timestamp: '2026-01-01T00:00:00.100Z', stream: 'stdout', text: 'ok' });
+  f.runner.complete(name); await f.jobs.tick();
+  const r = f.jobs.get({ owner: 'jensen', jobId: job.id });
+  assert.equal(r.outputPreview.coverage, 'all-observed');
+  assert.equal(r.outputPreview.omittedObservedBytes, 0);
+  assert.equal(r.outputPreview.head, undefined);
 });

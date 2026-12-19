@@ -134,3 +134,16 @@ Verification uses one shared disk worker per server process: status returns queu
 Completed receipts are historical completion records, not verification that the current destination is unchanged.
 
 Graceful server shutdown cooperatively stops pending verification without aborting uploads or deleting staging; resumeRequired receipts can be resumed with finalize after restart.
+
+### Reading a job result
+
+A wait reports `outcome` as `timeout` (the job is still active) or `terminal`
+(check status and exit code separately). A terminal result does not verify
+the task's postconditions. For status and waited results, read
+`outputPreview.head`, if present, before `recentOutput.records`. The gap
+between them is `omittedObservedBytes` in observed UTF-8 output, excluding
+lifecycle records. Head is budgeted at 3 KiB of serialized entries, up to
+64 fragments. Short output appears only once. Coverage is `in-progress`,
+`excerpt`, `all-observed`, `capture-gap` or `unknown` for legacy data.
+A zero gap does not recover runner loss or imply binary completeness.
+Use retained log queries or inspect the raw streams for exact bytes.
