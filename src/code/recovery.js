@@ -7,7 +7,7 @@ function bounded(rows) {
   return { items: rows.slice(0, LIMIT), hasMore: rows.length > LIMIT };
 }
 
-export function recoveryView({ db, owner, workspaceId, gitEnabled, uploadsDb }) {
+export function recoveryView({ db, owner, workspaceId, gitEnabled, uploadsDb, storage }) {
   const scope = workspaceId ? ' AND r.workspace_id=?' : '';
   const args = workspaceId ? [owner, workspaceId] : [owner];
   const select = (fields, table, where) => db.prepare(
@@ -47,6 +47,7 @@ export function recoveryView({ db, owner, workspaceId, gitEnabled, uploadsDb }) 
     activeJobs: bounded(activeJobs), preparedMutations: bounded(unfinished),
     pendingGit: gitEnabled ? bounded(pendingGit) : null,
     stagedUploads: transfers, recent: bounded(recent), jobsToReview: bounded(review),
+    ...(storage && !workspaceId ? { storage } : {}),
     next: {
       jobs: 'job_status by jobId. Failed or interrupted commands may have partial effects. Check before repeating.',
       workspace: 'operation_read by operationId. Prepared edits may be partially applied.',

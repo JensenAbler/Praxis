@@ -4,6 +4,9 @@ import express from 'express';
 import { resourceJson, transportPolicy } from '../transport.js';
 import { SOURCE_WORKFLOW, SOURCE_WORKFLOW_STEPS } from '../workflow-policy.js';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { Handovers } from './handover.js';
+import { Retention } from './retention.js';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createTokenVerifier, createHealthVerifier } from '../token-verifier.js';
@@ -29,6 +32,16 @@ export async function createCodingService(config) {
   const workspaces = new WorkspaceManager({ store, dataDirectory: config.dataDirectory, workspaceDirectory: config.workspaceDirectory, legacyWorkspaceDirectories: config.legacyWorkspaceDirectories, native, projects: config.projects });
   jobs.workspaces = workspaces;
   const git = config.git ? new CodeGit({ store, workspaces, ...config.git, broker: config.git.broker || createGitClient(config.git) }) : null;
+  // While a release is being swapped in, nothing may start changing things.
+  const mayWrite = () => !config.generationFencePath || JSON.parse(readFileSync(config.generationFencePath, 'utf8')).state === 'active';
+  const assertWritable = () => { if (!mayWrite()) throw new WorkspaceError('UPDATE_IN_PROGRESS', 'Application activation is draining mutations. Existing work remains recoverable.'); };
+  const report = event => (error, context) => console.error(JSON.stringify(diagnosticRecord(event, error, context)));
+  const handovers = new Handovers({ workspaces, directory: join(config.dataDirectory, 'handover'), publicUrl: config.handover?.publicUrl,
+    assertWritable, onError: report('handover_failed') });
+  // Never in staging: that copy's records point at the live snapshots.
+  const retention = native && git && !config.staging ? new Retention({ store, workspaces, exportDirectory: config.git.exportDirectory,
+    archiveDirectory: join(config.dataDirectory, 'workspace-archive'), mayWrite, log: event => console.log(JSON.stringify(event)) }) : null;
+  if (retention) { git.onSync = () => retention.nudge(); retention.start(); }
   // Staging is additionally isolated by a different OS identity, private
   // network, disposable state and inaccessible live paths. This switch only
   // avoids changing the compatible copy while the external checker reads it.
@@ -46,6 +59,8 @@ export async function createCodingService(config) {
     requestContext.run({ requestId }, next);
   });
   app.get('/healthz', (_req, res) => res.json({ ok: true, release: config.release, bootId }));
+  // The one route that takes no owner token: a ticket from workspace_handover stands in for it.
+  app.put('/handover', handovers.handler());
   app.post('/call', async (req, res, next) => {
     const match = /^Bearer ([^\s]+)$/.exec(req.get('authorization') || '');
     try {
@@ -61,10 +76,7 @@ export async function createCodingService(config) {
       if (req.principal.scopes.includes('praxis:health') && (tool.write || !['capabilities', 'projects_list', 'project_inspect', 'file_read', 'jobs_list', 'job_status'].includes(req.body.action))) {
         throw new WorkspaceError('AUTHORIZATION_REQUIRED', 'The independent health grant allows only its fixed diagnostic reads.');
       }
-      if (tool.write && config.generationFencePath) {
-        const fence = JSON.parse(readFileSync(config.generationFencePath, 'utf8'));
-        if (fence.state !== 'active') throw new WorkspaceError('UPDATE_IN_PROGRESS', 'Application activation is draining mutations. Existing work remains recoverable.');
-      }
+      if (tool.write) assertWritable();
       requestContext.getStore().action = req.body.action;
       const owner = req.principal.extra.subject;
       requestContext.getStore().token = req.principal.token;
@@ -77,6 +89,8 @@ export async function createCodingService(config) {
         usage: {
           sourceFreshness: "Run project_sync before creating a workspace when you need current GitHub main, and inspect its completed sync receipt. Existing workspaces retain their immutable base and cannot be rebased in place; create a new workspace from the fresh snapshot to reconcile newer source.",
           pagination: 'Omit optional page sizes initially. Copy nextCursor exactly; cursors are opaque and may not equal the number of returned rows. Diff maxBytes is a byte budget, while list/log limits count records.',
+          handover: handovers.publicUrl ? 'Files already finished in your own sandbox: workspace_handover brings them in as one Git patch, without retyping.' : 'workspace_handover is installed but its upload address is not open.',
+          ...(retention ? { retention: retention.status().rule } : {}),
           edits: 'Use exact-text patches for large files. Multiple patches to a file run in order with the original file hash; a rejected batch does not partially apply.',
           jobRecovery: 'After job_start, call job_wait instead of polling job_status; use git_operation_wait and praxis_release_wait the same way for Git and release operations. Read job_status first for actual exit status, recent output, and retention facts. Use job_logs view=tail for recent output or query/stream for targeted retained records; complete log scans are optional.',
           diagnostics: 'Errors include a requestId and retry strategy. Preserve the requestId for diagnosis. A retry strategy never authorizes recreating ambiguous work.'
@@ -138,12 +152,12 @@ export async function createCodingService(config) {
         if (req.body.action === 'operations_list' && !args.cursor) {
           const page = workspaces.operationsList({ ...args, owner });
           return { ...page, recovery: recoveryView({ db: store.db, owner, workspaceId: args.workspaceId,
-            gitEnabled: Boolean(git), uploadsDb: native ? host.db : null }) };
+            gitEnabled: Boolean(git), uploadsDb: native ? host.db : null, storage: retention?.status() }) };
         }
         if (tool.target === 'patronus') return patronusCall(req.body.action, args).catch(error => { throw new WorkspaceError(error.code || 'BACKEND_UNAVAILABLE', error.message); });
         if (tool.target === 'host' && !native) throw new WorkspaceError('NATIVE_EXECUTION_REQUIRED', 'Host access requires the native-root service. This compatibility instance only serves workspace tools.');
         if (tool.target === 'git' && !git) throw new WorkspaceError('PUBLICATION_DISABLED', 'Publishing is not configured on this service.');
-        return (tool.target === 'host' ? host : tool.target === 'git' ? git : tool.target === 'jobs' ? jobs : workspaces)[tool.method]({ ...args, owner });
+        return (tool.target === 'host' ? host : tool.target === 'git' ? git : tool.target === 'jobs' ? jobs : tool.target === 'handover' ? handovers : workspaces)[tool.method]({ ...args, owner });
       })();
       res.json({ ok: true, requestId: requestContext.getStore().requestId, data });
     } catch (error) {
@@ -169,7 +183,8 @@ export async function createCodingService(config) {
     pending = Promise.resolve().then(() => jobs.tick()).catch(error => console.error(JSON.stringify(diagnosticRecord('coding_tick_failed', error)))).finally(() => { pending = undefined; });
   }, config.pollIntervalMs || 500);
   timer?.unref();
-  return { app, jobs, workspaces, git, host, store, async close() { stopped = true; clearInterval(timer); await pending; await host.close(); store.close(); } };
+  return { app, jobs, workspaces, git, host, store, handovers, retention,
+    async close() { stopped = true; clearInterval(timer); await pending; await retention?.close(); await host.close(); store.close(); } };
 }
 
 /**

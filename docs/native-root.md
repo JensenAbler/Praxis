@@ -93,6 +93,27 @@ Record the job ID returned by `job_start`. In a fresh conversation, use `host_pr
 
 Native workers also persist complete stdout, stderr, and ordered event files without a retention-size cap. Use the `rawLogs` paths returned by status with `host_file_read` or `host_search` when excerpts are insufficient. Raw files and jobs survive phone disconnects and backend restarts. Missing or ambiguous execution evidence remains an uncertain outcome; it is not proof that rerunning a command is harmless.
 
+## Finished workspaces and snapshots leave by themselves
+
+Once work is on GitHub it need not take up space on Alpha. An hourly check (`src/code/retention.js`) archives a workspace when both are true:
+
+- Nobody has edited it, run a job in it or committed from it for 48 hours. When snapshots are over 80% of the broker's 512 MiB limit this becomes 6 hours, oldest first, until they are under 60%.
+- Praxis's receipts prove it is saved: its files match its last commit and that commit was pushed, or nothing in it was ever changed. Uncommitted, unpushed or later-edited work stays, and so does any workspace holding a private file such as `.env`.
+
+A snapshot over an hour old is deleted when no workspace and no project uses it. Only snapshots from a finished `project_sync` qualify, since those are commits on GitHub main.
+
+Scratch folders agents keep inside `node_modules` (dot folders that no tool makes) are packed into `workspace-archive` in the coding data directory first. Asking for an archived workspace says which commit holds its work and where any scratch went. `operations_list` reports how full snapshots are and which idle workspaces hold unsaved work.
+
+## Handing over finished files
+
+`workspace_handover` brings in files an agent already built and tested in its own sandbox, without retyping them. It needs a sandbox that can reach the upload address.
+
+1. In the sandbox, from the workspace's commit: `git diff --binary --full-index --no-renames BASE > handover.patch`.
+2. Call `workspace_handover` with the patch's SHA-256 and size. It returns a `curl` command holding a ticket.
+3. Run it. The answer is an ordinary edit receipt with the new revision. Then check, review, commit and push as usual.
+
+A ticket lasts 15 minutes, lives only in memory, and can deliver only the declared file to that workspace at that revision. Every file is compared by content hash before and after, so the workspace ends up identical to what was tested or is not changed. The upload address stays closed until the owner opens it: see `deploy/praxis-handover.nginx.conf`.
+
 ## Legacy compatibility
 
 Immutable snapshots, workspace edits, historical replay tools, Git publication receipts, fixed deployment adapters, and the original bounded probe remain available. Existing receipts keep their historical identity and execution facts. Legacy workspace commands use `workspaceId` plus `expectedRevision`; direct host jobs do not require a workspace revision.

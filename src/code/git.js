@@ -296,6 +296,7 @@ export class CodeGit {
       return value;
     });
     this._cleanup(this._row(row.owner, row.id));
+    if (row.kind === 'sync' && TERMINAL.has(observed.status)) this.onSync?.();
     return observed;
   }
   _import(row, receipt) {

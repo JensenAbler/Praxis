@@ -1,4 +1,5 @@
 import { ProjectNotes } from './project-notes.js';
+import { planPatch } from './handover.js';
 import { mkdirSync, existsSync, lstatSync, writeFileSync, readFileSync, renameSync, unlinkSync,
   chmodSync, openSync, closeSync, fsyncSync, readSync, rmSync } from 'node:fs';
 import { resolve, join, dirname, relative, isAbsolute, sep } from 'node:path';
@@ -75,7 +76,11 @@ export class WorkspaceManager {
       CREATE INDEX IF NOT EXISTS operations_owner ON operations(owner, row_id DESC);`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_snapshot_overrides (
       project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, snapshot_path TEXT NOT NULL,
-      operation_id TEXT NOT NULL, updated_at TEXT NOT NULL);`);
+      operation_id TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_archives (
+      workspace_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,
+      base_revision TEXT NOT NULL, commit_hash TEXT NOT NULL, proof TEXT NOT NULL,
+      scratch_path TEXT, scratch_bytes INTEGER NOT NULL, archived_at TEXT NOT NULL);`);
     this.notes = new ProjectNotes(store);
     this.recover();
   }
@@ -120,6 +125,9 @@ export class WorkspaceManager {
   _row(owner, workspaceId, { removed = false } = {}) {
     ownerCheck(owner);
     const row = this.db.prepare('SELECT * FROM workspaces WHERE owner = ? AND id = ?').get(owner, workspaceId);
+    const archive = row?.status === 'removed' && !removed
+      && this.db.prepare('SELECT * FROM workspace_archives WHERE workspace_id = ?').get(workspaceId);
+    if (archive) throw new WorkspaceError('NOT_FOUND', `This workspace was archived on ${archive.archived_at.slice(0, 10)} because its work is on GitHub at ${archive.commit_hash}. Run project_sync and create a new workspace to continue.${archive.scratch_path ? ` Its scratch files are in ${archive.scratch_path}.` : ''}`);
     requireValue(row && (removed || row.status !== 'removed'), 'Workspace not found.', 'NOT_FOUND');
     requireValue(this.workspaceDirectories.some(root => row.path === join(root, row.id)), 'Stored workspace path is invalid.', 'UNSAFE_PATH');
     return row;
@@ -464,25 +472,61 @@ export class WorkspaceManager {
       for (const path of touched.keys()) for (const other of touched.keys()) requireValue(path === other || !path.startsWith(`${other}/`), 'Batch paths cannot be parents of each other.');
       // Journal one final effect per file, so replay accepts only its original or fully staged hash.
       const files = [...stagedFiles.values()];
-      let resultingBytes = state.bytes, resultingEntries = state.entryCount;
-      const newDirectories = new Set();
-      for (const file of files) {
-        const before = state.entries[file.path];
-        resultingBytes -= before?.size || 0;
-        if (file.content === null) resultingEntries--;
-        else {
-          resultingBytes += Buffer.from(file.content, 'base64').length;
-          if (!before) resultingEntries++;
-          const parts = file.path.split('/'); parts.pop();
-          for (let index = 1; index <= parts.length; index++) {
-            const path = parts.slice(0, index).join('/');
-            if (!existsSync(safePath(row.path, path))) newDirectories.add(path);
-          }
+      this._withinLimits(row, state, files);
+      return this._prepare({ owner, workspaceId, idempotencyKey, kind: 'apply', request, plan: { files } });
+    });
+    return typeof prepared === 'string' ? this._execute(prepared) : prepared;
+  }
+  _withinLimits(row, state, files) {
+    let resultingBytes = state.bytes, resultingEntries = state.entryCount;
+    const newDirectories = new Set();
+    for (const file of files) {
+      const before = state.entries[file.path];
+      resultingBytes -= before?.size || 0;
+      if (file.content === null) resultingEntries--;
+      else {
+        resultingBytes += Buffer.from(file.content, 'base64').length;
+        if (!before) resultingEntries++;
+        const parts = file.path.split('/'); parts.pop();
+        for (let index = 1; index <= parts.length; index++) {
+          const path = parts.slice(0, index).join('/');
+          if (!existsSync(safePath(row.path, path))) newDirectories.add(path);
         }
       }
-      requireValue(resultingBytes <= LIMITS.sourceBytes && resultingEntries + newDirectories.size <= LIMITS.files,
-        'The edit would exceed workspace source limits.', 'LIMIT_EXCEEDED');
-      return this._prepare({ owner, workspaceId, idempotencyKey, kind: 'apply', request, plan: { files } });
+    }
+    requireValue(resultingBytes <= LIMITS.sourceBytes && resultingEntries + newDirectories.size <= LIMITS.files,
+      'The edit would exceed workspace source limits.', 'LIMIT_EXCEEDED');
+  }
+
+  // --- one Git patch from outside (handover.js) -------------------------------
+  _handoverRequest({ workspaceId, expectedRevision, patchSha256, patchBytes }) {
+    return { kind: 'handover', workspaceId, expectedRevision, sha256: patchSha256, bytes: patchBytes };
+  }
+  _editable(owner, workspaceId, expectedRevision) {
+    const row = this._row(owner, workspaceId); this._ready(row); this._idle(row);
+    const state = this._refresh(row);
+    requireValue(expectedRevision === row.revision, 'Workspace revision changed; inspect it before editing.', 'REVISION_CONFLICT');
+    return { row, state };
+  }
+  /** The receipt if this patch already arrived; null if it could be applied now; otherwise throws. */
+  handoverCheck(wanted) {
+    ownerCheck(wanted.owner);
+    return this.store.transaction(() => {
+      const existing = this._existing(wanted.owner, wanted.idempotencyKey, this._handoverRequest(wanted));
+      if (!existing) this._editable(wanted.owner, wanted.workspaceId, wanted.expectedRevision);
+      return existing;
+    });
+  }
+  applyPatch({ patchPath, directory, ...wanted }) {
+    const { owner, workspaceId, expectedRevision, idempotencyKey } = wanted;
+    ownerCheck(owner);
+    const request = this._handoverRequest(wanted);
+    const prepared = this.store.transaction(() => {
+      const existing = this._existing(owner, idempotencyKey, request); if (existing) return existing;
+      const { row, state } = this._editable(owner, workspaceId, expectedRevision);
+      const files = planPatch({ root: row.path, state, patchPath, directory });
+      this._withinLimits(row, state, files);
+      return this._prepare({ owner, workspaceId, idempotencyKey, kind: 'handover', request, plan: { files } });
     });
     return typeof prepared === 'string' ? this._execute(prepared) : prepared;
   }

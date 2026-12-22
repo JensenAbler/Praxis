@@ -2,11 +2,12 @@ import { codeTools } from '../src/code/schema.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes, scryptSync } from 'node:crypto';
+import { createHash, randomBytes, scryptSync } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -16,7 +17,7 @@ import { createGitService } from '../src/git/server.js';
 import { TrustedGit } from '../src/git/git.js';
 
 // Actual local Git and authenticated HTTP/MCP transport; deployment activation is an explicit fixture.
-async function fixture(t) {
+async function fixture(t, { native = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'praxis-git-mcp-'));
   const origin = join(root, 'origin.git'), mirror = join(root, 'mirror.git'), home = join(root, 'home'), snapshot = join(root, 'snapshot');
   for (const path of [home, snapshot]) mkdirSync(path);
@@ -61,7 +62,8 @@ async function fixture(t) {
   publishing = createGitService(publishingConfig);
   const backendConfig = { issuer, resourceUrl, publicJwks: { keys: [publicJwk] }, dataDirectory: join(root, 'coding-private'),
     workspaceDirectory: join(root, 'workspaces'), release: 'git-fixture', pollIntervalMs: 20,
-    runner: { async inspect() { return { exists: false }; } },
+    runner: { async inspect() { return { exists: false }; }, ...(native ? { kind: 'native-root', homeDirectory: home, jobsDirectory: join(root, 'jobs') } : {}) },
+    ...(native ? { handover: { publicUrl: `${backendUrl}/handover` } } : {}),
     git: { url: `${publishingUrl}/call`, outboxDirectory, exportDirectory, projectIds: ['fixture'] },
     projects: [{ id: 'fixture', name: 'Real Git fixture', repository: 'fixture:local-git', revision: base, snapshotPath: snapshot }] };
   backend = await createCodingService(backendConfig);
@@ -83,7 +85,7 @@ async function fixture(t) {
     await gateway.close(); await backend.close(); await publishing.close();
     rmSync(root, { recursive: true, force: true });
   });
-  return { root, base, origin, mirror, rawGit, connect, token, backendUrl, publishingUrl, activations,
+  return { root, base, origin, mirror, rawGit, exportDirectory, connect, token, backendUrl, publishingUrl, activations,
     backend: () => backend, publishing: () => publishing,
     async restart() {
       await backend.close(); await publishing.close(); await gateway.close();
@@ -105,6 +107,45 @@ async function terminal(client, operationId) {
   }
   assert.fail('Git operation did not reach its terminal receipt');
 }
+
+test('files finished in a sandbox arrive by the printed command, are published, and the workspace later archives itself', { timeout: 60000 }, async t => {
+  const f = await fixture(t, { native: true }), client = await f.connect();
+  const first = await terminal(client, (await call(client, 'project_sync', { projectId: 'fixture', idempotencyKey: 'handover-sync-main' })).operationId);
+  const { workspaceId } = await call(client, 'workspace_create', { projectId: 'fixture', baseRevision: f.base, idempotencyKey: 'handover-create-workspace', label: 'Built elsewhere' });
+  const { revision } = await call(client, 'workspace_inspect', { workspaceId });
+
+  // The sandbox: an ordinary clone, and nothing but the printed instructions.
+  const sandbox = join(f.root, 'sandbox'), art = randomBytes(300000);
+  execFileSync('git', ['clone', '-q', f.origin, sandbox]);
+  writeFileSync(join(sandbox, 'answer.js'), 'export const answer = 42;\n'); writeFileSync(join(sandbox, 'art.bin'), art);
+  const shell = command => promisify(execFile)('bash', ['-c', command], { cwd: sandbox });
+  await shell('git add -A && git diff --binary --full-index --no-renames HEAD > handover.patch');
+  const patch = readFileSync(join(sandbox, 'handover.patch'));
+  const wanted = { workspaceId, expectedRevision: revision, sha256: createHash('sha256').update(patch).digest('hex'), bytes: patch.length, idempotencyKey: 'handover-first-patch' };
+  const ticket = await call(client, 'workspace_handover', wanted);
+  const stranger = await fetch(ticket.uploadUrl, { method: 'PUT', body: patch });
+  assert.equal(stranger.status, 401); assert.equal((await stranger.json()).error.code, 'TICKET_INVALID');
+  assert.equal((await fetch(ticket.uploadUrl)).status, 404);
+  const receipt = JSON.parse((await shell(ticket.command)).stdout).data;
+  assert.deepEqual(receipt.result.changedPaths, ['answer.js', 'art.bin']);
+  assert.equal((await call(client, 'workspace_handover', wanted)).receipt.operationId, receipt.operationId);
+
+  const commit = await terminal(client, (await call(client, 'git_commit', { workspaceId, expectedRevision: receipt.result.revision, message: 'Finished elsewhere', idempotencyKey: 'handover-commit' })).operationId);
+  await terminal(client, (await call(client, 'git_push', { commitOperationId: commit.operationId, idempotencyKey: 'handover-push' })).operationId);
+  assert.deepEqual(execFileSync('git', ['--git-dir', f.origin, 'show', 'main:art.bin'], { maxBuffer: 1 << 24 }), art);
+  const second = await terminal(client, (await call(client, 'project_sync', { projectId: 'fixture', idempotencyKey: 'handover-sync-again' })).operationId);
+
+  const { retention } = f.backend();
+  await retention.sweep();
+  assert.equal((await call(client, 'workspace_inspect', { workspaceId })).status, 'ready');
+  retention.clock = () => Date.now() + 72 * 60 * 60 * 1000;
+  await retention.sweep();
+  const gone = await client.callTool({ name: 'workspace_inspect', arguments: { workspaceId } });
+  assert.equal(gone.structuredContent.error.code, 'NOT_FOUND'); assert.ok(gone.structuredContent.error.message.includes(commit.result.commit));
+  assert.ok(!existsSync(join(f.exportDirectory, first.operationId))); assert.ok(existsSync(join(f.exportDirectory, second.operationId)));
+  const { storage } = (await call(client, 'operations_list')).recovery;
+  assert.deepEqual([storage.snapshots, storage.lastCheck.archived, storage.idleButNotSaved.total], [1, 1, 0]);
+});
 
 test('authenticated MCP independently syncs, commits, pushes main, and recovers deployment through all three services', { timeout: 60000 }, async t => {
   const f = await fixture(t), client = await f.connect();
