@@ -109,10 +109,10 @@ Scratch folders agents keep inside `node_modules` (dot folders that no tool make
 `workspace_handover` brings in files an agent already built and tested in its own sandbox, without retyping them. It needs a sandbox that can reach the upload address.
 
 1. In the sandbox, from the workspace's commit: `git diff --binary --full-index --no-renames BASE > handover.patch`.
-2. Call `workspace_handover` with the patch's SHA-256 and size. It returns a `curl` command holding a ticket.
+2. Call `workspace_handover` with the patch's SHA-256 and size. It returns a `curl` command holding a ticket. In a conversation whose tool list does not have it yet, `host_file_write` does the same with `transferAction=begin`, a new `transferId`, `workspaceId`, `expectedRevision`, `sha256` and `totalBytes`, so nobody has to reconnect.
 3. Run it. The answer is an ordinary edit receipt with the new revision. Then check, review, commit and push as usual.
 
-A ticket lasts 15 minutes, lives only in memory, and can deliver only the declared file to that workspace at that revision. Every file is compared by content hash before and after, so the workspace ends up identical to what was tested or is not changed. The upload address stays closed until the owner opens it: see `deploy/praxis-handover.nginx.conf`.
+A ticket lasts 15 minutes, lives only in memory, and can deliver only the declared file to that workspace at that revision. Every file is compared by content hash before and after, so the workspace ends up identical to what was tested or is not changed. The upload address stays closed until the owner opens it: see `deploy/praxis-handover.nginx.conf`. Jensen opened it on December 21, 2026, and allowed `mcp.jensenabler.com` in Claude's settings. To close it, remove `handover` from `/etc/praxis-code/config.json` and restart `praxis-code`.
 
 ## Legacy compatibility
 

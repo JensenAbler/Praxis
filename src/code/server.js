@@ -89,7 +89,7 @@ export async function createCodingService(config) {
         usage: {
           sourceFreshness: "Run project_sync before creating a workspace when you need current GitHub main, and inspect its completed sync receipt. Existing workspaces retain their immutable base and cannot be rebased in place; create a new workspace from the fresh snapshot to reconcile newer source.",
           pagination: 'Omit optional page sizes initially. Copy nextCursor exactly; cursors are opaque and may not equal the number of returned rows. Diff maxBytes is a byte budget, while list/log limits count records.',
-          handover: handovers.publicUrl ? 'Files already finished in your own sandbox: workspace_handover brings them in as one Git patch, without retyping.' : 'workspace_handover is installed but its upload address is not open.',
+          handover: handovers.publicUrl ? 'Files already finished in your own sandbox: workspace_handover brings them in as one Git patch, without retyping. If your tool list does not have it, call host_file_write with transferAction=begin, a new transferId, workspaceId, expectedRevision, and the patch\'s sha256 and totalBytes.' : 'workspace_handover is installed but its upload address is not open.',
           ...(retention ? { retention: retention.status().rule } : {}),
           edits: 'Use exact-text patches for large files. Multiple patches to a file run in order with the original file hash; a rejected batch does not partially apply.',
           jobRecovery: 'After job_start, call job_wait instead of polling job_status; use git_operation_wait and praxis_release_wait the same way for Git and release operations. Read job_status first for actual exit status, recent output, and retention facts. Use job_logs view=tail for recent output or query/stream for targeted retained records; complete log scans are optional.',
@@ -154,6 +154,7 @@ export async function createCodingService(config) {
           return { ...page, recovery: recoveryView({ db: store.db, owner, workspaceId: args.workspaceId,
             gitEnabled: Boolean(git), uploadsDb: native ? host.db : null, storage: retention?.status() }) };
         }
+        if (req.body.action === 'host_file_write' && (args.workspaceId || args.expectedRevision)) return handovers.openAsUpload({ ...args, owner });
         if (tool.target === 'patronus') return patronusCall(req.body.action, args).catch(error => { throw new WorkspaceError(error.code || 'BACKEND_UNAVAILABLE', error.message); });
         if (tool.target === 'host' && !native) throw new WorkspaceError('NATIVE_EXECUTION_REQUIRED', 'Host access requires the native-root service. This compatibility instance only serves workspace tools.');
         if (tool.target === 'git' && !git) throw new WorkspaceError('PUBLICATION_DISABLED', 'Publishing is not configured on this service.');

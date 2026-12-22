@@ -130,7 +130,19 @@ test('files finished in a sandbox arrive by the printed command, are published, 
   assert.deepEqual(receipt.result.changedPaths, ['answer.js', 'art.bin']);
   assert.equal((await call(client, 'workspace_handover', wanted)).receipt.operationId, receipt.operationId);
 
-  const commit = await terminal(client, (await call(client, 'git_commit', { workspaceId, expectedRevision: receipt.result.revision, message: 'Finished elsewhere', idempotencyKey: 'handover-commit' })).operationId);
+  // The same through host_file_write, for a conversation whose app has not picked up the new tool.
+  await shell('git -c user.name=t -c user.email=t@t commit -qm first');
+  writeFileSync(join(sandbox, 'answer.js'), 'export const answer = 43;\n');
+  await shell('git diff --binary --full-index --no-renames HEAD > handover.patch');
+  const again = readFileSync(join(sandbox, 'handover.patch')), upload = { transferAction: 'begin', transferId: '0b5c1f7e-3c55-4d0e-9d1b-7a52b1c0a001', workspaceId,
+    expectedRevision: receipt.result.revision, sha256: createHash('sha256').update(again).digest('hex'), totalBytes: again.length };
+  const { expectedRevision: _revision, ...incomplete } = upload;
+  assert.equal((await client.callTool({ name: 'host_file_write', arguments: incomplete })).structuredContent.error.code, 'INVALID_ARGUMENT');
+  const later = JSON.parse((await shell((await call(client, 'host_file_write', upload)).command)).stdout).data;
+  assert.deepEqual(later.result.changedPaths, ['answer.js']);
+  assert.equal((await call(client, 'host_file_write', upload)).state, 'delivered');
+
+  const commit = await terminal(client, (await call(client, 'git_commit', { workspaceId, expectedRevision: later.result.revision, message: 'Finished elsewhere', idempotencyKey: 'handover-commit' })).operationId);
   await terminal(client, (await call(client, 'git_push', { commitOperationId: commit.operationId, idempotencyKey: 'handover-push' })).operationId);
   assert.deepEqual(execFileSync('git', ['--git-dir', f.origin, 'show', 'main:art.bin'], { maxBuffer: 1 << 24 }), art);
   const second = await terminal(client, (await call(client, 'project_sync', { projectId: 'fixture', idempotencyKey: 'handover-sync-again' })).operationId);

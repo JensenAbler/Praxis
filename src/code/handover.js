@@ -123,6 +123,17 @@ export class Handovers {
       next: 'Run the command where the patch is. It answers with the edit receipt and new workspace revision. Sending the same file again is safe. Call this tool again with the same arguments to recover the receipt.' };
   }
 
+  /**
+   * The same request, made through host_file_write. Apps keep the tool list their
+   * connection started with, so a conversation may not see workspace_handover.
+   * Every one of them has this older tool, and nobody has to reconnect.
+   */
+  openAsUpload({ owner, transferAction, transferId, workspaceId, expectedRevision, sha256: patchSha256, totalBytes }) {
+    requireValue(transferAction === 'begin' && transferId && workspaceId && expectedRevision && patchSha256 && totalBytes > 0 && totalBytes <= HANDOVER.patchBytes,
+      'To hand over a patch, send transferAction=begin with transferId, workspaceId, expectedRevision, and the patch\'s sha256 and totalBytes (at most 64 MiB).', 'INVALID_ARGUMENT');
+    return this.open({ owner, workspaceId, expectedRevision, sha256: patchSha256, bytes: totalBytes, idempotencyKey: transferId });
+  }
+
   async receive(authorization, length, stream) {
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization || '')?.[1];
     const ticket = token && this.tickets.get(sha256(token));
