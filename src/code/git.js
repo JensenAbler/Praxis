@@ -376,7 +376,20 @@ export class CodeGit {
     if (workspaceId) this.workspaces._row(owner, workspaceId, { removed: true });
     const rows = this.db.prepare(`SELECT * FROM code_git_requests WHERE owner=? AND (? IS NULL OR workspace_id=?)
       AND (?=0 OR row_id<?) ORDER BY row_id DESC LIMIT ?`).all(owner, workspaceId || null, workspaceId || null, cursor, cursor, limit + 1);
-    return { operations: rows.slice(0, limit).map(row => JSON.parse(row.receipt_json)),
+    // Saved receipts only change when something observes the broker. Refresh
+    // nonterminal rows here so a listed sync or commit does not read as queued
+    // for days after it finished, and a finished sync installs its snapshot.
+    // A failed observation keeps the saved receipt; status reports uncertainty.
+    const operations = [];
+    for (const row of rows.slice(0, limit)) {
+      let receipt = JSON.parse(row.receipt_json);
+      if (!TERMINAL.has(receipt.status)) {
+        try { receipt = this._observe(row, await this.broker.get({ owner, operationId: row.id })); }
+        catch { /* Keep the saved receipt. */ }
+      }
+      operations.push(receipt);
+    }
+    return { operations,
       nextCursor: rows.length > limit ? rows[limit - 1].row_id : null,
       nextStep: 'Use git_operation_status to refresh any nonterminal operation. Cursors are opaque; follow the returned value.' };
   }

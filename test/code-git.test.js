@@ -215,6 +215,26 @@ test('stale synchronization observations cannot replace a newer registered proje
   assert.equal(f.workspaces.projectInspect({ owner, projectId: 'podcast-discord' }).revision, THIRD);
 });
 
+test('listing refreshes nonterminal receipts and installs finished syncs; broker outages keep saved receipts', async t => {
+  const f = fixture(t), { owner, git } = f;
+  const original = f.broker.sync;
+  f.broker.sync = async args => { const receipt = await original(args); return { ...receipt, status: 'queued', result: null }; };
+  const queued = await git.sync({ owner, projectId: 'podcast-discord', idempotencyKey: 'sync-listed-later' });
+  assert.equal(queued.status, 'queued');
+  assert.equal(f.workspaces.projectInspect({ owner, projectId: 'podcast-discord' }).revision, BASE);
+  const getBroker = f.broker.get;
+  f.broker.get = async () => { throw new Error('broker unavailable'); };
+  assert.equal((await git.list({ owner })).operations[0].status, 'queued');
+  f.broker.get = getBroker;
+  const listed = await git.list({ owner });
+  assert.equal(listed.operations[0].operationId, queued.operationId);
+  assert.equal(listed.operations[0].status, 'completed');
+  assert.equal(f.workspaces.projectInspect({ owner, projectId: 'podcast-discord' }).revision, SECOND);
+  const gets = f.calls.filter(([name]) => name === 'get').length;
+  await git.list({ owner });
+  assert.equal(f.calls.filter(([name]) => name === 'get').length, gets, 'terminal receipts are not re-observed');
+});
+
 test('push and deployment forward durable operation references and recover through owner-scoped pagination', async t => {
   const f = fixture(t), { owner, workspaceId, git } = f;
   const commit = await git.commit({ owner, workspaceId, expectedRevision: f.edit(), idempotencyKey: 'workflow-commit', message: 'Feature' });
