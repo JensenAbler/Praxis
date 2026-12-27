@@ -332,6 +332,35 @@ test('operation and release waits return once settled, or at their bound without
   assert.equal(states.length, 0);
 });
 
+test('a wait rides through a momentary broker failure instead of settling on uncertain', async t => {
+  const f = fixture(t), { owner, git } = f;
+  f.broker.sync = async args => {
+    const receipt = { operationId: args.operationId, kind: 'sync', status: 'running', phase: 'fetched', projectId: args.projectId, result: null };
+    f.receipts.set(args.operationId, receipt); return receipt;
+  };
+  const sync = await git.sync({ owner, projectId: 'podcast-discord', idempotencyKey: 'wait-through-hiccup' });
+  const original = f.broker.get;
+  let failures = 1;
+  f.broker.get = async args => {
+    if (failures > 0) { failures--; throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }); }
+    return original(args);
+  };
+  setTimeout(() => f.receipts.set(sync.operationId, { ...f.receipts.get(sync.operationId), status: 'completed',
+    result: f.exportSource({ operationId: sync.operationId, projectId: 'podcast-discord' }, SECOND, 'synchronized\n') }), 300);
+  const settled = await git.wait({ owner, operationId: sync.operationId });
+  assert.equal(failures, 0, 'the first read failed');
+  assert.equal(settled.status, 'completed');
+  assert.equal(settled.wait.settled, true);
+
+  const stuck = await git.sync({ owner, projectId: 'podcast-discord', idempotencyKey: 'wait-broker-down' });
+  f.broker.get = async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); };
+  const unknown = await git.wait({ owner, operationId: stuck.operationId, waitSeconds: 1 });
+  assert.equal(unknown.status, 'uncertain');
+  assert.equal(unknown.wait.settled, false);
+  assert.match(unknown.wait.next, /could not reach the publishing service/);
+  assert.ok(unknown.wait.waitedMs < 1500, 'still answers within its bound');
+});
+
 test('a published change is visible before sync without blocking a pinned checkout', async t => {
   const f = fixture(t), { owner, workspaceId, git, workspaces } = f;
   const projectId = 'podcast-discord';

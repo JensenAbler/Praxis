@@ -363,8 +363,13 @@ export class CodeGit {
   }
   // Waits re-read the same status an agent would poll for, inside one bounded
   // call that fits the gateway's 20s backend timeout.
+  // An uncertain receipt only means one read of the publishing service failed;
+  // on a loaded host the next read usually answers. Keep polling through it
+  // inside the bound instead of reporting a transient hiccup as settled.
   async wait({ owner, operationId, waitSeconds = JOB_WAIT.defaultSeconds }) {
-    return settle(waitSeconds, () => this.get({ owner, operationId }), receipt => !['queued', 'running'].includes(receipt.status));
+    const value = await settle(waitSeconds, () => this.get({ owner, operationId }), receipt => TERMINAL.has(receipt.status));
+    if (value.status !== 'uncertain') return value;
+    return { ...value, wait: { ...value.wait, next: 'Praxis could not reach the publishing service during this wait, so the outcome is not known yet. Call the same wait tool again; waiting never repeats or changes the operation.' } };
   }
   async releaseWait({ owner, operationId, waitSeconds = JOB_WAIT.defaultSeconds }) {
     return settle(waitSeconds, () => this.broker.releaseStatus({ owner, operationId }), value => !['queued', 'running', 'waiting'].includes(value.operation?.status));
