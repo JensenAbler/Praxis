@@ -1,4 +1,4 @@
-import importlib.util,io,os,pathlib,shlex,shutil,subprocess,tarfile,tempfile,unittest
+import importlib.util,io,os,pathlib,shlex,shutil,sqlite3,subprocess,tarfile,tempfile,threading,time,unittest
 from unittest import mock
 
 spec=importlib.util.spec_from_file_location('backup',pathlib.Path(__file__).parents[1]/'scripts/alpha-backup.py')
@@ -117,5 +117,54 @@ class BackupArchiveTest(unittest.TestCase):
   self.assertEqual(result.returncode,2,result.stderr.decode())
   self.assertIn(b'Permission denied',result.stderr)
   self.assertIn(b'root/private.txt',result.stderr)
+
+class SqliteSnapshotTest(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory()
+  self.addCleanup(self.temp.cleanup)
+  self.dir=pathlib.Path(self.temp.name)
+ def make(self,journal,rows=6000):
+  p=self.dir/'busy.sqlite'
+  c=sqlite3.connect(p);c.execute('PRAGMA journal_mode='+journal)
+  c.execute('CREATE TABLE t(id INTEGER PRIMARY KEY,v BLOB)')
+  with c:c.executemany('INSERT INTO t(v) VALUES(?)',[(os.urandom(2000),) for _ in range(rows)])
+  c.close();return p
+ def check(self,copy,minimum):
+  c=sqlite3.connect(copy)
+  try:
+   self.assertEqual(c.execute('PRAGMA quick_check').fetchone()[0],'ok')
+   self.assertGreaterEqual(c.execute('SELECT count(*) FROM t').fetchone()[0],minimum)
+  finally:c.close()
+ def test_busy_wal_database_is_captured_while_writer_runs(self):
+  # Regression: stepped online backups restarted on every write and timed out
+  # (Dec 24, 26 and 27 2026 nightly failures on coding.sqlite).
+  p=self.make('wal');stop=threading.Event();writes=[0]
+  def writer():
+   c=sqlite3.connect(p,timeout=5)
+   try:
+    while not stop.is_set():
+     with c:c.execute('INSERT INTO t(v) VALUES(?)',(os.urandom(2000),))
+     writes[0]+=1
+   finally:c.close()
+  thread=threading.Thread(target=writer);thread.start()
+  copy=self.dir/'copy.sqlite'
+  try:
+   deadline=time.monotonic()+10
+   while writes[0]<20 and time.monotonic()<deadline:time.sleep(0.01)
+   self.assertGreaterEqual(writes[0],20)
+   before=writes[0]
+   backup.sqlite_snapshot(str(p),copy)
+   time.sleep(0.1)
+   self.assertGreater(writes[0],before,'writer must not be blocked by the snapshot')
+  finally:
+   stop.set();thread.join()
+  self.check(copy,6000)
+ def test_held_lock_still_falls_back_to_stable_file_copy(self):
+  p=self.make('delete',500)
+  holder=sqlite3.connect(p,isolation_level=None);holder.execute('BEGIN EXCLUSIVE')
+  copy=self.dir/'copy.sqlite'
+  try:backup.sqlite_snapshot(str(p),copy)
+  finally:holder.execute('ROLLBACK');holder.close()
+  self.check(copy,500)
 
 if __name__=='__main__':unittest.main(verbosity=2)

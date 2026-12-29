@@ -83,10 +83,18 @@ def repo_exclusions(repos):
 def sqlite_snapshot(p,temp):
  def export(source):
   out=sqlite3.connect(temp);start=time.monotonic()
-  def progress(*unused):
-   if time.monotonic()-start>10:raise TimeoutError('SQLite online backup busy')
+  def progress(status,remaining,total):
+   # Python retries a busy or locked step forever; give up on a held lock
+   # after 10s so the stable file-copy path below can take over. Never fail
+   # a finished copy just because the single step itself took a while.
+   if status in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) and time.monotonic()-start>10:
+    raise TimeoutError('SQLite source locked')
   try:
-   source.backup(out,pages=1024,progress=progress,sleep=0.05)
+   # Copy in one step, inside one read transaction. A stepped copy restarts
+   # whenever another connection writes, so a busy WAL database (Praxis's
+   # coding.sqlite) never finished inside the old 10s limit and failed the
+   # nightly backup. A WAL reader does not block writers.
+   source.backup(out,pages=-1,progress=progress,sleep=0.05)
    if out.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise RuntimeError('SQLite integrity check failed: '+p)
   finally:out.close()
  source=sqlite3.connect(pathlib.Path(p).as_uri()+'?mode=ro',uri=True,timeout=5)
